@@ -684,10 +684,10 @@ class SpiderFootWebUi:
 
         scan_name = scan[0]
 
-        root = scan[1]
-
+        roots = scan[1].split('\n')
         if gexf == "0":
-            return SpiderFootHelpers.buildGraphJson([root], data)
+            return SpiderFootHelpers.buildGraphJson(roots, data)
+
 
         if not scan_name:
             fname = "SpiderFoot.gexf"
@@ -723,7 +723,8 @@ class SpiderFootWebUi:
             if not scan:
                 continue
             data = data + dbh.scanResultEvent(id, filterFp=True)
-            roots.append(scan[1])
+            roots.extend(scan[1].split('\n'))
+
             scan_name = scan[0]
 
         if not data:
@@ -824,15 +825,23 @@ class SpiderFootWebUi:
         if "sfp__stor_stdout" in modlist:
             modlist.remove("sfp__stor_stdout")
 
-        targetType = SpiderFootHelpers.targetTypeFromString(scantarget)
-        if not targetType:
-            # It must then be a name, as a re-run scan should always have a clean
-            # target. Put quotes around the target value and try to determine the
-            # target type again.
-            targetType = SpiderFootHelpers.targetTypeFromString(f'"{scantarget}"')
+        targetList = scantarget.split('\n')
+        targetTypeList = list()
+        for t in targetList:
+            tType = SpiderFootHelpers.targetTypeFromString(t)
+            if not tType:
+                tType = SpiderFootHelpers.targetTypeFromString(f'"{t}"')
+            targetTypeList.append(tType)
 
-        if targetType not in ["HUMAN_NAME", "BITCOIN_ADDRESS"]:
-            scantarget = scantarget.lower()
+        if len(targetList) == 1:
+            scantarget = targetList[0]
+            targetType = targetTypeList[0]
+            if targetType not in ["HUMAN_NAME", "BITCOIN_ADDRESS"]:
+                scantarget = scantarget.lower()
+        else:
+            scantarget = targetList
+            targetType = targetTypeList
+
 
         # Start running a new scan
         scanId = SpiderFootHelpers.genScanInstanceId()
@@ -883,20 +892,20 @@ class SpiderFootWebUi:
             if "sfp__stor_stdout" in modlist:
                 modlist.remove("sfp__stor_stdout")
 
-            targetType = SpiderFootHelpers.targetTypeFromString(scantarget)
-            if targetType is None:
-                # Should never be triggered for a re-run scan..
-                return self.error("Invalid target type. Could not recognize it as a target SpiderFoot supports.")
+            targetList = scantarget.split('\n')
+            targetTypeList = list()
+            for t in targetList:
+                tType = SpiderFootHelpers.targetTypeFromString(t)
+                if not tType:
+                    tType = SpiderFootHelpers.targetTypeFromString(f'"{t}"')
+                targetTypeList.append(tType)
 
-            # Start running a new scan
-            scanId = SpiderFootHelpers.genScanInstanceId()
-            try:
-                p = mp.Process(target=startSpiderFootScanner, args=(self.loggingQueue, scanname, scanId, scantarget, targetType, modlist, cfg))
-                p.daemon = True
-                p.start()
-            except Exception as e:
-                self.log.error(f"[-] Scan [{scanId}] failed: {e}")
-                return self.error(f"[-] Scan [{scanId}] failed: {e}")
+            if len(targetList) == 1:
+                scantarget = targetList[0]
+                targetType = targetTypeList[0]
+            else:
+                scantarget = targetList
+                targetType = targetTypeList
 
             # Wait until the scan has initialized
             while dbh.scanInstanceGet(scanId) is None:
@@ -945,10 +954,22 @@ class SpiderFootWebUi:
         if scanname == "" or scantarget == "" or len(scanconfig) == 0:
             return self.error("Something went wrong internally.")
 
-        targetType = SpiderFootHelpers.targetTypeFromString(scantarget)
-        if targetType is None:
-            # It must be a name, so wrap quotes around it
-            scantarget = "&quot;" + scantarget + "&quot;"
+        targetList = scantarget.split('\n')
+        targetTypeList = list()
+        for t in targetList:
+            tType = SpiderFootHelpers.targetTypeFromString(t)
+            if not tType:
+                tType = SpiderFootHelpers.targetTypeFromString(f'"{t}"')
+            targetTypeList.append(tType)
+
+        if len(targetList) == 1:
+            scantarget = targetList[0]
+            targetType = targetTypeList[0]
+            if targetType is None:
+                # It must be a name, so wrap quotes around it
+                scantarget = "&quot;" + scantarget + "&quot;"
+        else:
+            scantarget = ", ".join(targetList)
 
         modlist = scanconfig['_modulesenabled'].split(',')
 
@@ -1389,36 +1410,50 @@ class SpiderFootWebUi:
             HTTPRedirect: redirect to new scan info page
         """
         scanname = self.cleanUserInput([scanname])[0]
-        scantarget = self.cleanUserInput([scantarget])[0]
+        targetInput = self.cleanUserInput([scantarget])[0]
+        targetList = list()
+        targetTypeList = list()
 
-        if not scanname:
-            if cherrypy.request.headers.get('Accept') and 'application/json' in cherrypy.request.headers.get('Accept'):
-                cherrypy.response.headers['Content-Type'] = "application/json; charset=utf-8"
-                return json.dumps(["ERROR", "Incorrect usage: scan name was not specified."]).encode('utf-8')
+        for t in targetInput.replace('\r', '').split('\n'):
+            for st in t.split(','):
+                st = st.strip()
+                if not st:
+                    continue
 
-            return self.error("Invalid request: scan name was not specified.")
+                # Usernames and names - quoted on the commandline - won't have quotes,
+                # so add them.
+                if " " in st:
+                    st = f"\"{st}\""
+                if "." not in st and not st.startswith("+") and '"' not in st:
+                    st = f"\"{st}\""
 
-        if not scantarget:
+                # Determine target type
+                tType = SpiderFootHelpers.targetTypeFromString(st)
+                if tType is None:
+                    # try wrapping in quotes
+                    tType = SpiderFootHelpers.targetTypeFromString(f'"{st}"')
+
+                if tType is None:
+                    if cherrypy.request.headers.get('Accept') and 'application/json' in cherrypy.request.headers.get('Accept'):
+                        cherrypy.response.headers['Content-Type'] = "application/json; charset=utf-8"
+                        return json.dumps(["ERROR", f"Unrecognised target type: {st}"]).encode('utf-8')
+                    return self.error(f"Invalid target type for {st}. Could not recognize it as a target SpiderFoot supports.")
+
+                targetList.append(st.strip('"'))
+                targetTypeList.append(tType)
+
+        if not targetList:
             if cherrypy.request.headers.get('Accept') and 'application/json' in cherrypy.request.headers.get('Accept'):
                 cherrypy.response.headers['Content-Type'] = "application/json; charset=utf-8"
                 return json.dumps(["ERROR", "Incorrect usage: scan target was not specified."]).encode('utf-8')
-
             return self.error("Invalid request: scan target was not specified.")
 
-        if not typelist and not modulelist and not usecase:
-            if cherrypy.request.headers.get('Accept') and 'application/json' in cherrypy.request.headers.get('Accept'):
-                cherrypy.response.headers['Content-Type'] = "application/json; charset=utf-8"
-                return json.dumps(["ERROR", "Incorrect usage: no modules specified for scan."]).encode('utf-8')
-
-            return self.error("Invalid request: no modules specified for scan.")
-
-        targetType = SpiderFootHelpers.targetTypeFromString(scantarget)
-        if targetType is None:
-            if cherrypy.request.headers.get('Accept') and 'application/json' in cherrypy.request.headers.get('Accept'):
-                cherrypy.response.headers['Content-Type'] = "application/json; charset=utf-8"
-                return json.dumps(["ERROR", "Unrecognised target type."]).encode('utf-8')
-
-            return self.error("Invalid target type. Could not recognize it as a target SpiderFoot supports.")
+        if len(targetList) == 1:
+            scantarget = targetList[0]
+            targetType = targetTypeList[0]
+        else:
+            scantarget = targetList
+            targetType = targetTypeList
 
         # Swap the globalscantable for the database handler
         dbh = SpiderFootDb(self.config)
@@ -1477,10 +1512,15 @@ class SpiderFootWebUi:
             modlist.remove("sfp__stor_stdout")
 
         # Start running a new scan
-        if targetType in ["HUMAN_NAME", "USERNAME", "BITCOIN_ADDRESS"]:
-            scantarget = scantarget.replace("\"", "")
+        if isinstance(scantarget, list):
+            # For multiple targets, we don't lowercase everything here as they might be different types
+            # SpiderFootScanner will handle it.
+            pass
         else:
-            scantarget = scantarget.lower()
+            if targetType in ["HUMAN_NAME", "USERNAME", "BITCOIN_ADDRESS"]:
+                scantarget = scantarget.replace("\"", "")
+            else:
+                scantarget = scantarget.lower()
 
         # Start running a new scan
         scanId = SpiderFootHelpers.genScanInstanceId()
@@ -1646,7 +1686,8 @@ class SpiderFootWebUi:
             else:
                 finished = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(row[5]))
 
-            retdata.append([row[0], row[1], row[2], created, started, finished, row[6], row[7], riskmatrix])
+            retdata.append([row[0], row[1], row[2].replace('\n', ', '), created, started, finished, row[6], row[7], riskmatrix])
+
 
         return retdata
 
@@ -1681,7 +1722,8 @@ class SpiderFootWebUi:
             for c in correlations:
                 riskmatrix[c[0]] = c[1]
 
-        return [data[0], data[1], created, started, ended, data[5], riskmatrix]
+        return [data[0], data[1].replace('\n', ', '), created, started, ended, data[5], riskmatrix]
+
 
     @cherrypy.expose
     @cherrypy.tools.json_out()

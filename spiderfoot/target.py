@@ -23,47 +23,59 @@ class SpiderFootTarget():
     _validTypes = ["IP_ADDRESS", 'IPV6_ADDRESS', "NETBLOCK_OWNER", "NETBLOCKV6_OWNER", "INTERNET_NAME",
                    "EMAILADDR", "HUMAN_NAME", "BGP_AS_OWNER", 'PHONE_NUMBER', "USERNAME",
                    "BITCOIN_ADDRESS"]
-    _targetType: str
-    _targetValue: str
+    _targets: typing.List[typing.Dict[str, str]]
     _targetAliases: typing.List[TargetAlias]
 
-    def __init__(self, targetValue: str, typeName: str) -> None:
+    def __init__(self, targetValue: typing.Union[str, typing.List[str]], typeName: typing.Union[str, typing.List[str]]) -> None:
         """Initialize SpiderFoot target.
+
+        Args:
+            targetValue (str or list): target value(s)
+            typeName (str or list): target type(s)
+        """
+        self._targets = list()
+        if isinstance(targetValue, list) and isinstance(typeName, list):
+            if len(targetValue) != len(typeName):
+                raise ValueError("targetValue and typeName lists must be the same length")
+            for i in range(len(targetValue)):
+                self.addTarget(targetValue[i], typeName[i])
+        elif isinstance(targetValue, str) and isinstance(typeName, str):
+            self.addTarget(targetValue, typeName)
+        else:
+            raise TypeError("targetValue and typeName must both be strings or both be lists")
+
+        self.targetAliases = list()
+
+    def addTarget(self, targetValue: str, typeName: str) -> None:
+        """Add a target to the list of primary targets.
 
         Args:
             targetValue (str): target value
             typeName (str): target type
         """
-        self.targetType = typeName
-        self.targetValue = targetValue
-        self.targetAliases = list()
-
-    @property
-    def targetType(self) -> str:
-        return self._targetType
-
-    @targetType.setter
-    def targetType(self, targetType: str) -> None:
-        if not isinstance(targetType, str):
-            raise TypeError(f"targetType is {type(targetType)}; expected str()")
-
-        if targetType not in self._validTypes:
-            raise ValueError(f"targetType value is {targetType}; expected {self._validTypes}")
-
-        self._targetType = targetType
-
-    @property
-    def targetValue(self) -> str:
-        return self._targetValue
-
-    @targetValue.setter
-    def targetValue(self, targetValue: str) -> None:
         if not isinstance(targetValue, str):
             raise TypeError(f"targetValue is {type(targetValue)}; expected str()")
         if not targetValue:
             raise ValueError("targetValue value is blank")
+        if not isinstance(typeName, str):
+            raise TypeError(f"typeName is {type(typeName)}; expected str()")
+        if typeName not in self._validTypes:
+            raise ValueError(f"typeName value is {typeName}; expected {self._validTypes}")
 
-        self._targetValue = targetValue
+        self._targets.append({'value': targetValue, 'type': typeName})
+
+    @property
+    def targetType(self) -> str:
+        if not self._targets:
+            return None
+        return self._targets[0]['type']
+
+    @property
+    def targetValue(self) -> str:
+        if not self._targets:
+            return None
+        return self._targets[0]['value']
+
 
     @property
     def targetAliases(self) -> typing.List[TargetAlias]:
@@ -119,6 +131,14 @@ class SpiderFootTarget():
                 ret.append(item['value'].lower())
         return ret
 
+    def getPrimaryTargets(self) -> typing.List[typing.Dict[str, str]]:
+        """Get all primary targets.
+
+        Returns:
+            list: primary targets
+        """
+        return self._targets
+
     def getNames(self) -> typing.List[str]:
         """Get all domains associated with the target.
 
@@ -126,8 +146,9 @@ class SpiderFootTarget():
             typing.List[str]: domains associated with the target
         """
         e = self._getEquivalents("INTERNET_NAME")
-        if self.targetType in ["INTERNET_NAME", "EMAILADDR"] and self.targetValue.lower() not in e:
-            e.append(self.targetValue.lower())
+        for target in self._targets:
+            if target['type'] in ["INTERNET_NAME", "EMAILADDR"] and target['value'].lower() not in e:
+                e.append(target['value'].lower())
 
         names: typing.List[str] = list()
         for name in e:
@@ -145,14 +166,17 @@ class SpiderFootTarget():
             typing.List[str]: List of IP subnets and addresses
         """
         e = self._getEquivalents("IP_ADDRESS")
-        if self.targetType == "IP_ADDRESS":
-            e.append(self.targetValue)
+        for target in self._targets:
+            if target['type'] == "IP_ADDRESS":
+                e.append(target['value'])
 
-        e = self._getEquivalents("IPV6_ADDRESS")
-        if self.targetType == "IPV6_ADDRESS":
-            e.append(self.targetValue)
+        e6 = self._getEquivalents("IPV6_ADDRESS")
+        for target in self._targets:
+            if target['type'] == "IPV6_ADDRESS":
+                e6.append(target['value'])
 
-        return e
+        return e + e6
+
 
     def matches(self, value: str, includeParents: bool = False, includeChildren: bool = True) -> bool:
         """Check whether the supplied value is "tightly" related to the original target.
@@ -200,14 +224,16 @@ class SpiderFootTarget():
             if value in self.getAddresses():
                 return True
 
-            if self.targetType in ["IP_ADDRESS", "IPV6_ADDRESS", "NETBLOCK_OWNER", "NETBLOCKV6_OWNER"]:
-                try:
-                    if netaddr.IPAddress(value) in netaddr.IPNetwork(self.targetValue):
-                        return True
-                except netaddr.AddrFormatError:
-                    return False
+            for target in self._targets:
+                if target['type'] in ["IP_ADDRESS", "IPV6_ADDRESS", "NETBLOCK_OWNER", "NETBLOCKV6_OWNER"]:
+                    try:
+                        if netaddr.IPAddress(value) in netaddr.IPNetwork(target['value']):
+                            return True
+                    except netaddr.AddrFormatError:
+                        continue
 
             return False
+
 
         # For everything else, check if the value is within or equal to target names
         for name in self.getNames():

@@ -273,20 +273,40 @@ def start_scan(sfConfig: dict, sfModules: dict, args, loggingQueue) -> None:
         log.error("-D can only be used when using the csv output format.")
         sys.exit(-1)
 
-    target = args.s
-    # Usernames and names - quoted on the commandline - won't have quotes,
-    # so add them.
-    if " " in target:
-        target = f"\"{target}\""
-    if "." not in target and not target.startswith("+") and '"' not in target:
-        target = f"\"{target}\""
-    targetType = SpiderFootHelpers.targetTypeFromString(target)
+    targetInput = args.s
+    targetList = list()
+    targetTypeList = list()
 
-    if not targetType:
-        log.error(f"Could not determine target type. Invalid target: {target}")
+    for t in targetInput.split(","):
+        t = t.strip()
+        if not t:
+            continue
+        # Usernames and names - quoted on the commandline - won't have quotes,
+        # so add them.
+        if " " in t:
+            t = f"\"{t}\""
+        if "." not in t and not t.startswith("+") and '"' not in t:
+            t = f"\"{t}\""
+
+        tType = SpiderFootHelpers.targetTypeFromString(t)
+
+        if not tType:
+            log.error(f"Could not determine target type. Invalid target: {t}")
+            sys.exit(-1)
+
+        targetList.append(t.strip('"'))
+        targetTypeList.append(tType)
+
+    if not targetList:
+        log.error("No valid targets specified.")
         sys.exit(-1)
 
-    target = target.strip('"')
+    if len(targetList) == 1:
+        target = targetList[0]
+        targetType = targetTypeList[0]
+    else:
+        target = targetList
+        targetType = targetTypeList
 
     modlist = list()
     if not args.t and not args.m and not args.u:
@@ -361,7 +381,11 @@ def start_scan(sfConfig: dict, sfModules: dict, args, loggingQueue) -> None:
     if args.x:
         tmodlist = list()
         modlist = list()
-        xmods = sf.modulesConsuming([targetType])
+        if isinstance(targetType, list):
+            xmods = sf.modulesConsuming(targetType)
+        else:
+            xmods = sf.modulesConsuming([targetType])
+
         for mod in xmods:
             if mod not in modlist:
                 tmodlist.append(mod)
@@ -425,7 +449,12 @@ def start_scan(sfConfig: dict, sfModules: dict, args, loggingQueue) -> None:
         print(headers)
 
     # Start running a new scan
-    scanName = target
+    if isinstance(target, list):
+        scanName = ", ".join(target)
+    else:
+        scanName = target
+    scanId = SpiderFootHelpers.genScanInstanceId()
+
     scanId = SpiderFootHelpers.genScanInstanceId()
     try:
         p = mp.Process(target=startSpiderFootScanner, args=(loggingQueue, scanName, scanId, target, targetType, modlist, cfg))

@@ -107,81 +107,82 @@ class sfp_dnsresolve(SpiderFootPlugin):
         if not target:
             return ret
 
-        t = target.targetType
-        v = target.targetValue
+        for tObj in target.getPrimaryTargets():
+            t = tObj['type']
+            v = tObj['value']
 
-        if t in ["IP_ADDRESS", "IPV6_ADDRESS"]:
-            r = self.sf.resolveIP(v)
-            if r:
-                ret.extend(r)
-        if t == "INTERNET_NAME":
-            r = self.sf.resolveHost(v)
-            if r:
-                ret.extend(r)
-            r = self.sf.resolveHost6(v)
-            if r:
-                ret.extend(r)
-        if t == "NETBLOCK_OWNER":
-            max_netblock = self.opts['maxnetblock']
-            if IPNetwork(v).prefixlen < max_netblock:
-                self.debug(f"Network size bigger than permitted: {IPNetwork(v).prefixlen} > {max_netblock}")
-                return list(set(ret))
-
-            for addr in IPNetwork(v):
-                if self.checkForStop():
-                    return list(set(ret))
-
-                ipaddr = str(addr)
-                if ipaddr.split(".")[3] in ['255', '0']:
+            if t in ["IP_ADDRESS", "IPV6_ADDRESS"]:
+                r = self.sf.resolveIP(v)
+                if r:
+                    ret.extend(r)
+            if t == "INTERNET_NAME":
+                r = self.sf.resolveHost(v)
+                if r:
+                    ret.extend(r)
+                r = self.sf.resolveHost6(v)
+                if r:
+                    ret.extend(r)
+            if t == "NETBLOCK_OWNER":
+                max_netblock = self.opts['maxnetblock']
+                if IPNetwork(v).prefixlen < max_netblock:
+                    self.debug(f"Network size bigger than permitted: {IPNetwork(v).prefixlen} > {max_netblock}")
                     continue
 
-                if '255' in ipaddr.split("."):
+                for addr in IPNetwork(v):
+                    if self.checkForStop():
+                        return list(set(ret))
+
+                    ipaddr = str(addr)
+                    if ipaddr.split(".")[3] in ['255', '0']:
+                        continue
+
+                    if '255' in ipaddr.split("."):
+                        continue
+
+                    ret.append(ipaddr)
+
+                    # Add the reverse-resolved hostnames as aliases too
+                    names = self.sf.resolveIP(ipaddr)
+                    if not names:
+                        continue
+
+                    if not validateReverse:
+                        ret.extend(names)
+                        continue
+
+                    for host in names:
+                        chk = self.sf.resolveHost(host)
+                        if chk and ipaddr in chk:
+                            ret.append(host)
+            if t == "NETBLOCKV6_OWNER":
+                max_netblock = self.opts['maxv6netblock']
+                if IPNetwork(v).prefixlen < max_netblock:
+                    self.debug(f"Network size bigger than permitted: {IPNetwork(v).prefixlen} > {max_netblock}")
                     continue
 
-                ret.append(ipaddr)
+                for addr in IPNetwork(v):
+                    if self.checkForStop():
+                        return list(set(ret))
 
-                # Add the reverse-resolved hostnames as aliases too
-                names = self.sf.resolveIP(ipaddr)
-                if not names:
-                    continue
+                    ipaddr = str(addr)
+                    ret.append(ipaddr)
 
-                if not validateReverse:
-                    ret.extend(names)
-                    continue
+                    # Add the reverse-resolved hostnames as aliases too
+                    names = self.sf.resolveIP(ipaddr)
+                    if not names:
+                        continue
 
-                for host in names:
-                    chk = self.sf.resolveHost(host)
-                    if chk and ipaddr in chk:
-                        ret.append(host)
-        if t == "NETBLOCKV6_OWNER":
-            max_netblock = self.opts['maxv6netblock']
-            if IPNetwork(v).prefixlen < max_netblock:
-                self.debug(f"Network size bigger than permitted: {IPNetwork(v).prefixlen} > {max_netblock}")
-                return list(set(ret))
+                    if not validateReverse:
+                        ret.extend(names)
+                        continue
 
-            for addr in IPNetwork(v):
-                if self.checkForStop():
-                    return list(set(ret))
-
-                ipaddr = str(addr)
-
-                ret.append(ipaddr)
-
-                # Add the reverse-resolved hostnames as aliases too
-                names = self.sf.resolveIP(ipaddr)
-                if not names:
-                    continue
-
-                if not validateReverse:
-                    ret.extend(names)
-                    continue
-
-                for host in names:
-                    chk = self.sf.resolveHost6(host)
-                    if chk and ipaddr in chk:
-                        ret.append(host)
+                    for host in names:
+                        chk = self.sf.resolveHost6(host)
+                        if chk and ipaddr in chk:
+                            ret.append(host)
 
         return list(set(ret))
+
 
     # What events is this module interested in for input
     def watchedEvents(self):

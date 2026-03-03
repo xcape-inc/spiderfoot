@@ -49,14 +49,14 @@ class SpiderFootScanner():
     __modconfig = dict()
     __scanName = None
 
-    def __init__(self, scanName: str, scanId: str, targetValue: str, targetType: str, moduleList: list, globalOpts: dict, start: bool = True) -> None:
+    def __init__(self, scanName: str, scanId: str, targetValue: typing.Union[str, typing.List[str]], targetType: typing.Union[str, typing.List[str]], moduleList: list, globalOpts: dict, start: bool = True) -> None:
         """Initialize SpiderFootScanner object.
 
         Args:
             scanName (str): name of the scan
             scanId (str): unique ID of the scan
-            targetValue (str): scan target
-            targetType (str): scan target type
+            targetValue (str or list): scan target(s)
+            targetType (str or list): scan target type(s)
             moduleList (list): list of modules to run
             globalOpts (dict): scan options
             start (bool): start the scan immediately
@@ -88,19 +88,20 @@ class SpiderFootScanner():
         if not scanId:
             raise ValueError("scanId value is blank")
 
-        if not isinstance(targetValue, str):
-            raise TypeError(f"targetValue is {type(targetValue)}; expected str()")
+        if not isinstance(targetValue, (str, list)):
+            raise TypeError(f"targetValue is {type(targetValue)}; expected str() or list()")
         if not targetValue:
             raise ValueError("targetValue value is blank")
 
         self.__targetValue = targetValue
 
-        if not isinstance(targetType, str):
-            raise TypeError(f"targetType is {type(targetType)}; expected str()")
+        if not isinstance(targetType, (str, list)):
+            raise TypeError(f"targetType is {type(targetType)}; expected str() or list()")
         if not targetType:
             raise ValueError("targetType value is blank")
 
         self.__targetType = targetType
+
 
         if not isinstance(moduleList, list):
             raise TypeError(f"moduleList is {type(moduleList)}; expected list()")
@@ -118,7 +119,12 @@ class SpiderFootScanner():
             self.__scanId = SpiderFootHelpers.genScanInstanceId()
 
         self.__sf.scanId = self.__scanId
-        self.__dbh.scanInstanceCreate(self.__scanId, self.__scanName, self.__targetValue)
+        if isinstance(self.__targetValue, list):
+            dbTargetValue = "\n".join(self.__targetValue)
+        else:
+            dbTargetValue = self.__targetValue
+        self.__dbh.scanInstanceCreate(self.__scanId, self.__scanName, dbTargetValue)
+
 
         # Create our target
         try:
@@ -267,7 +273,12 @@ class SpiderFootScanner():
 
         try:
             self.__setStatus("STARTING", time.time() * 1000, None)
-            self.__sf.status(f"Scan [{self.__scanId}] for '{self.__target.targetValue}' initiated.")
+            if isinstance(self.__targetValue, list):
+                statusTarget = ", ".join(self.__targetValue)
+            else:
+                statusTarget = self.__targetValue
+            self.__sf.status(f"Scan [{self.__scanId}] for '{statusTarget}' initiated.")
+
 
             self.eventQueue = queue.Queue()
 
@@ -379,18 +390,31 @@ class SpiderFootScanner():
             psMod.clearListeners()
             psMod.outgoingEventQueue = self.eventQueue
             psMod.incomingEventQueue = queue.Queue()
-
             # Create the "ROOT" event which un-triggered modules will link events to
-            rootEvent = SpiderFootEvent("ROOT", self.__targetValue, "", None)
-            psMod.notifyListeners(rootEvent)
-            firstEvent = SpiderFootEvent(self.__targetType, self.__targetValue,
-                                         "SpiderFoot UI", rootEvent)
-            psMod.notifyListeners(firstEvent)
+            if isinstance(self.__targetValue, list):
+                rootTargetValue = ", ".join(self.__targetValue)
+            else:
+                rootTargetValue = self.__targetValue
 
-            # Special case.. check if an INTERNET_NAME is also a domain
-            if self.__targetType == 'INTERNET_NAME' and self.__sf.isDomain(self.__targetValue, self.__config['_internettlds']):
-                firstEvent = SpiderFootEvent('DOMAIN_NAME', self.__targetValue, "SpiderFoot UI", rootEvent)
+            rootEvent = SpiderFootEvent("ROOT", rootTargetValue, "", None)
+            psMod.notifyListeners(rootEvent)
+
+            targets = list()
+            if isinstance(self.__targetValue, list):
+                for i in range(len(self.__targetValue)):
+                    targets.append((self.__targetValue[i], self.__targetType[i]))
+            else:
+                targets.append((self.__targetValue, self.__targetType))
+
+            for (tValue, tType) in targets:
+                firstEvent = SpiderFootEvent(tType, tValue, "SpiderFoot UI", rootEvent)
                 psMod.notifyListeners(firstEvent)
+
+                # Special case.. check if an INTERNET_NAME is also a domain
+                if tType == 'INTERNET_NAME' and self.__sf.isDomain(tValue, self.__config['_internettlds']):
+                    firstEvent = SpiderFootEvent('DOMAIN_NAME', tValue, "SpiderFoot UI", rootEvent)
+                    psMod.notifyListeners(firstEvent)
+
 
             # If in interactive mode, loop through this shared global variable
             # waiting for inputs, and process them until my status is set to
